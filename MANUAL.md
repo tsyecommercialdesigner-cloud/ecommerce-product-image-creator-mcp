@@ -1,6 +1,6 @@
 # 成员安装与使用手册
 
-本手册对应 [v0.1.0](https://github.com/tsyecommercialdesigner-cloud/ecommerce-product-image-creator-mcp/releases/tag/v0.1.0)，完整提交为 `994a45f5a8ff5d8cc421315492e42e4a55379750`。该版本支持 Team Mode；实际验证范围与限制见第 5 节。
+本手册对应 [v0.2.0](https://github.com/tsyecommercialdesigner-cloud/ecommerce-product-image-creator-mcp/releases/tag/v0.2.0)，完整提交为 `3680d29b60f0af21146173f8e8c4e8c42c2ccbe5`。该版本支持 Team Mode；实际验证范围与限制见第 5 节。
 
 ## 1. 安装
 
@@ -10,8 +10,8 @@
 $ErrorActionPreference = 'Stop'
 $ProjectDir = 'D:\MCP\ecommerce-product-image-creator-mcp'
 if (Test-Path -LiteralPath $ProjectDir) { throw '目标目录已存在，请勿覆盖。' }
-$ReleaseTag = 'v0.1.0'
-$ReleaseCommit = '994a45f5a8ff5d8cc421315492e42e4a55379750'
+$ReleaseTag = 'v0.2.0'
+$ReleaseCommit = '3680d29b60f0af21146173f8e8c4e8c42c2ccbe5'
 New-Item -ItemType Directory -Force -Path 'D:\MCP' | Out-Null
 git clone --branch $ReleaseTag --single-branch https://github.com/tsyecommercialdesigner-cloud/ecommerce-product-image-creator-mcp.git $ProjectDir
 if ($LASTEXITCODE -ne 0) { throw 'clone 失败' }
@@ -131,7 +131,7 @@ TEAM_DOWNLOAD_HOSTS = 'files.anyroutes.cn'
 
 ## 4. 使用
 
-> 版本提示：以下仅用商品照片的流程适用于当前源码。按本手册安装的 v0.1.0 仍需在准备 Form 时同时登记 1–2 张设计图并使用本机绝对路径。
+> 版本提示：从 v0.2.0 起，仅用商品照片即可准备并生成 Form，包装设计图可在准备 Mock 时首次提供。旧版 v0.1.0 仍需在准备 Form 时登记设计图并使用本机绝对路径。
 
 1. 将有使用权的 1–6 张商品形态照片放入 `runtime-data/inputs`。告诉 Agent 使用 `prepare_product_image` 准备 Form，提供 `form` 参考图、说明及提示词，明确选择 Sunburst 或 Flare，输出一张标记 F/L/R/B/T/Q 的组合图。可提前登记 1–2 张 `artwork` 设计图，Form 绘图只发送形态图。准备只冻结输入和提示词，不生成图片。
 2. 核对图片、提示词、模型和费用风险。管理员启用生成后，让 Agent 使用 Prepare 返回的身份与摘要调用 `submit_product_image` 一次；一次提交可能收费。不要让 Agent 自行循环重试或切换模型。
@@ -144,10 +144,10 @@ TEAM_DOWNLOAD_HOSTS = 'files.anyroutes.cn'
 
 - 新建 Form 省略 `task_id`，使用 Server 返回的 ID 查询。Form 指形态阶段，无需先在 Claude 创建工件。
 - 每张图都需要唯一的 `ref_id`、`category`（`form` 或 `artwork`）、`path` 和与内容一致的 `mime`（`image/png` 或 `image/jpeg`）。见 [完整参数示例](README.md#首次准备商品图本地免费)。
-- Claude 的 `/sessions/…/mnt/…` 是沙箱路径。请将文件放入 Windows Server 配置的 `PRODUCT_IMAGE_INPUT_ROOT`，并提供该目录内的 Windows 绝对路径。当前源码还支持相对该目录的路径。仅将目录附加到 Claude 不会改变 Server 输入目录。
+- Claude 的 `/sessions/…/mnt/…` 是沙箱路径。请将文件放入 Windows Server 配置的 `PRODUCT_IMAGE_INPUT_ROOT`，并提供该目录内的 Windows 绝对路径。v0.2.0 也支持相对该目录的路径。仅将目录附加到 Claude 不会改变 Server 输入目录。
 - 只有商品照片时，`packaging_versions.status=not_provided` 是正常结果，无需添加占位图。Prepare 只创建本地草稿，未成功时不要提交生成。
 
-例如，将商品照片保存为 `runtime-data/inputs/product.png` 后，可向已连接当前源码的 Agent 发送：
+例如，将商品照片保存为 `runtime-data/inputs/product.png` 后，可向已连接 v0.2.0 的 Agent 发送：
 
 ```text
 只使用 ecommerce-product-image-creator。先不生成：用
@@ -162,4 +162,4 @@ D:/MCP/ecommerce-product-image-creator-mcp/runtime-data/inputs/product.png 作�
 
 ## 5. 验证及限制
 
-v0.1.0 的 [Windows CI](https://github.com/tsyecommercialdesigner-cloud/ecommerce-product-image-creator-mcp/actions/runs/43372471051) 在发布提交上完成 1095 项免费测试；[发布 CD](https://github.com/tsyecommercialdesigner-cloud/ecommerce-product-image-creator-mcp/actions/runs/43373460155) 从标签验证了锁定运行依赖安装与 MCP 工具发现。此前真实双模型 Form／Mock 验收及 Host 测试的范围以对应记录为准；发布过程没有重新执行真实供应商或 Host 验收。Host 模型交互本身也可能收费，与图片网关费用分开。
+v0.2.0 的 [Windows 发布候选验收](https://github.com/tsyecommercialdesigner-cloud/ecommerce-product-image-creator-mcp/actions/runs/49209755780) 通过 1107 项免费测试。[主分支 CI](https://github.com/tsyecommercialdesigner-cloud/ecommerce-product-image-creator-mcp/actions/runs/49210566122) 核对合并后的文件树与候选一致，复用了该结果。[发布 CD](https://github.com/tsyecommercialdesigner-cloud/ecommerce-product-image-creator-mcp/actions/runs/49210705748) 从标签验证了锁定运行依赖安装与 MCP 工具发现。此前真实双模型 Form／Mock 验收及 Host 测试的范围以对应记录为准；发布过程没有重新执行真实供应商或 Host 验收。Host 模型交互本身也可能收费，与图片网关费用分开。
