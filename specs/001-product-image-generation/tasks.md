@@ -4,7 +4,7 @@
 
 **执行边界**：这是未来实施任务清单；编写本清单不安装依赖、不修改其他文件、不调用收费服务。所有真实绘图请求取得对具体测试、数据、费用、模型、端点、尝试次数的明确授权；CI 和离线测试禁止真实收费调用。人工确认不得由 Agent 冒充。历史样例不等同本项目独立 Server 验证。
 
-**阶段约束**：形态阶段仅输入 1–6 张形态参考，一次正常绘图生成一张 F/L/R/B/T/Q 组合图并经人工确认；Mock 阶段仅输入已确认组合原图和 1–2 张设计图，一次正常绘图生成一张六视图包装 Mock 组合图并经人工审核。两阶段均可人工请求修订并保留历史版本。
+**阶段约束**：形态阶段允许不登记设计图，生成仅输入 1–6 张形态参考，一次正常绘图生成一张 F/L/R/B/T/Q 组合图并经人工确认；Mock 阶段仅输入已确认组合原图和 1–2 张设计图，一次正常绘图生成一张六视图包装 Mock 组合图并经人工审核。两阶段均可人工请求修订并保留历史版本。
 
 ## 待决差异与停止条件
 
@@ -27,7 +27,7 @@
 - [X] T007 在 `specs/001-product-image-generation/quickstart.md` 记录用户对 D1 的决定：仅确认安全且授权覆盖时按 FR-013 有限重试和指定切换，结果不明不得重提；列明需验证的错误分类、授权范围与模型/端点组合。
 - [X] T008 在 `specs/001-product-image-generation/contracts/architecture-review.md` 落实受控 Windows 单用户/Host 信任边界、可验证保证、受控运行前提和剩余风险；制定三 Host 真人允许/拒绝、自动放行、任务/提示词/参考图/费用范围展示、失效、Server 可见证据及绕过/重放测试方案，未完成授权核对时停止收费。
 - [X] T009 在 `specs/001-product-image-generation/research.md` 调查内容及格式、受控路径、异常解码、资源不足、并发、磁盘、远程下载和供应商限制风险，确定技术保护策略、离线验收方法及治理差异；不设固定业务文件大小上限，不将真实供应商测试作为 T015/T049 的循环前置，未处置不得声称生产可用。
-- [X] T010 [P] 在 `tests/unit/test_domain.py` 编写 Reference/Task/Attempt 状态与输入边界测试：类别 `artwork/form`、包装 1–2、形态 1–6、JPEG/PNG、任务 ID 唯一、上游 ID 可空（FR-001–004、014、018–019）。
+- [X] T010 [P] 在 `tests/unit/test_domain.py` 编写 Reference/Task/Attempt 状态与输入边界测试：类别 `artwork/form`、Form 登记包装 0–2、形态 1–6，Mock 包装 1–2、JPEG/PNG、任务 ID 唯一、上游 ID 可空（FR-001–004、014、018–019）。
 - [X] T011 [P] 在 `tests/integration/test_storage_concurrency.py` 编写 SQLite 操作标识与摘要冲突、并发消费、提交意图持久化及重启计数测试；断言本地事务不保证远端恰好一次（FR-012–013、018–019）。
 - [X] T012 在 `src/ecommerce_product_image_creator/domain.py` 实现 T010 的带类型实体，包含 Reference、Task、Form/View/Prompt revision、Confirmation、Attempt、Retry policy 和 Artifact 及数据模型中状态与关联约束。
 - [X] T013 在 `specs/001-product-image-generation/contracts/mcp-tools.md` 依据 T008 明确已有任务的非收费执行快照准备、提示词版本/摘要、execution_digest、业务及费用授权交接、失效和拒绝；三个 Host 的可信展示及证据须实测，未解决时阻断收费。

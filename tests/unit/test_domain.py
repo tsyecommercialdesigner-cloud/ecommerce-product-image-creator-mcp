@@ -22,7 +22,14 @@ def reference(category: ReferenceCategory, number: int) -> Reference:
 
 @pytest.mark.parametrize(
     "art,form,valid",
-    [(0, 1, False), (1, 1, True), (2, 6, True), (3, 1, False), (1, 7, False)],
+    [
+        (0, 0, False),
+        (0, 1, True),
+        (1, 1, True),
+        (2, 6, True),
+        (3, 1, False),
+        (1, 7, False),
+    ],
 )
 def test_reference_count_boundaries(art: int, form: int, valid: bool) -> None:
     refs = [reference(ReferenceCategory.ARTWORK, i) for i in range(art)] + [

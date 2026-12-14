@@ -39,6 +39,7 @@ from .test_pinned_https import tls_server  # noqa: F401
         "mock",
         "team-native",
         "team-native-mock",
+        "team-native-deferred-artwork",
         "team-native-legacy-mock",
         "team-native-mismatch",
         "team-native-top-mismatch",
@@ -51,19 +52,23 @@ from .test_pinned_https import tls_server  # noqa: F401
 )
 def test_team_mcp_query_and_delivery(tmp_path: Path, tls_server, scenario):  # noqa: F811
     legacy_review = scenario == "team-native-legacy-mock"
-    if legacy_review:
+    deferred = scenario == "team-native-deferred-artwork"
+    if legacy_review or deferred:
         scenario = "team-native-mock"
     cert, port, tls = tls_server
     root, state = tmp_path / "input", tmp_path / "state"
     root.mkdir()
     state.mkdir()
     refs = []
-    for category in ("form", "artwork"):
-        path = root / (category + ".png")
-        Image.new("RGB", (4, 4), "red").save(path)
+    for index, name in enumerate(
+        ("front", "side", "back") if deferred else ("form", "artwork")
+    ):
+        category = "form" if deferred else name
+        path = root / (name + ".png")
+        Image.new("RGB", (4, 4), (255, index, 0)).save(path)
         refs.append(
             {
-                "ref_id": category,
+                "ref_id": name,
                 "category": category,
                 "path": str(path),
                 "mime": "image/png",
@@ -111,6 +116,16 @@ class Connection:
     def request(self,method,*a,**kw):
         self.method=method
         if method=='POST':
+            root=Path(sys.argv[1]).parent.parent/'input'
+            if (root/'front.png').exists():
+                body=kw['body']
+                mock=Path(sys.argv[1]).exists()
+                assert body.count(b'name="image[]"') == (2 if mock else 3)
+                for name in ('front','side','back'):
+                    assert ((root/(name+'.png')).read_bytes() in body) != mock
+                if mock:
+                    assert (root/'new-artwork.png').read_bytes() in body
+                    assert next(Path(sys.argv[1]).parent.glob('artifact-*.png')).read_bytes() in body
             with open(sys.argv[1], 'a') as f: f.write('1')
     def getresponse(self): return Response(self.method)
     def close(self): pass
@@ -175,13 +190,27 @@ main()
             prep = await session.call_tool(
                 "prepare_product_image",
                 {
-                    "references": refs,
+                    "references": [{**r, "path": Path(r["path"]).name} for r in refs]
+                    if deferred
+                    else refs,
                     "instructions": "test",
                     "prompt": "F L R B T Q",
                     "stage": "form",
                 },
             )
-            assert not prep.is_error and prep.structured_content
+            assert not prep.is_error and prep.structured_content, prep
+            if deferred:
+                assert prep.structured_content["stage_references"] == [
+                    "front",
+                    "side",
+                    "back",
+                ]
+                assert (
+                    prep.structured_content["references_summary"]["registered"][
+                        "artwork"
+                    ]["count"]
+                    == 0
+                )
             args = {
                 k: prep.structured_content[k]
                 for k in (
@@ -334,7 +363,7 @@ main()
                                 "stage": "mock",
                                 "artifact_id": artifact,
                                 "review_id": "not-a-review",
-                                "references": [refs[1]],
+                                "references": [{**refs[1], "category": "artwork"}],
                                 "instructions": "test",
                                 "prompt": "mock F L R B T Q",
                             },
@@ -429,86 +458,63 @@ main()
                             review_id = member_review.structured_content["review_id"]
                         changed = root / "new-artwork.png"
                         Image.new("RGB", (4, 4), "green").save(changed)
-                        mock_refs = [{**refs[1], "path": str(changed)}]
-                        unconfirmed = await session.call_tool(
-                            "prepare_product_image",
+                        mock_refs = [
                             {
-                                "task_id": args["task_id"],
-                                "stage": "mock",
-                                "artifact_id": artifact,
-                                "review_id": review_id,
-                                "references": mock_refs,
-                                "instructions": "test",
-                                "prompt": "mock F L R B T Q",
-                            },
-                        )
-                        assert unconfirmed.is_error
-                        wrong_source = await session.call_tool(
-                            "confirm_mock_inputs",
-                            {
-                                "task_id": args["task_id"],
-                                "artifact_id": "wrong-artifact",
-                                "review_id": review_id,
-                                "references": mock_refs,
-                            },
-                        )
-                        assert wrong_source.is_error
-                        declaration = await session.call_tool(
-                            "confirm_mock_inputs",
-                            {
-                                "task_id": args["task_id"],
-                                "artifact_id": artifact,
-                                "review_id": review_id,
-                                "references": mock_refs,
-                            },
-                        )
-                        assert (
-                            not declaration.is_error and declaration.structured_content
-                        )
-                        decision_id = declaration.structured_content[
-                            "revision_decision_id"
+                                "category": "artwork",
+                                "mime": "image/png",
+                                "ref_id": "artwork",
+                                "path": str(changed),
+                            }
                         ]
-                        stale_inputs = await session.call_tool(
-                            "prepare_product_image",
-                            {
-                                "task_id": args["task_id"],
-                                "stage": "mock",
-                                "artifact_id": artifact,
-                                "review_id": review_id,
-                                "references": [refs[1]],
-                                "instructions": "test",
-                                "prompt": "mock F L R B T Q",
-                                "revision_decision_id": decision_id,
-                            },
-                        )
-                        assert stale_inputs.is_error
-                        assert (
-                            post_count.read_text() == "1"
-                            and query_count.read_text() == "1"
-                        )
-                        strict_params = StdioServerParameters(
-                            command=sys.executable,
-                            args=params.args,
-                            env={**env, "TEAM_MODE": "false"},
-                        )
-                        async with (
-                            stdio_client(strict_params) as (sr, sw),
-                            ClientSession(sr, sw) as strict,
-                        ):
-                            await strict.initialize()
-                            denied_review = await strict.call_tool(
-                                "review_form",
+                        if deferred:
+                            decision_id = None
+                            for invalid in (
+                                [],
+                                refs,
+                                [dict(mock_refs[0], ref_id=str(i)) for i in range(3)],
+                            ):
+                                denied = await session.call_tool(
+                                    "prepare_product_image",
+                                    {
+                                        "stage": "mock",
+                                        "task_id": args["task_id"],
+                                        "artifact_id": artifact,
+                                        "review_id": review_id,
+                                        "references": invalid,
+                                        "instructions": "test",
+                                        "prompt": "mock F L R B T Q",
+                                    },
+                                )
+                                assert (
+                                    denied.is_error
+                                    and "artwork" in denied.model_dump_json()
+                                )
+                            assert post_count.read_text() == "1"
+                        else:
+                            unconfirmed = await session.call_tool(
+                                "prepare_product_image",
                                 {
                                     "task_id": args["task_id"],
-                                    "revision": args["revision"],
-                                    "attempt_id": submit.structured_content[
-                                        "attempt_id"
-                                    ],
+                                    "stage": "mock",
                                     "artifact_id": artifact,
-                                    "decision": "accept",
+                                    "review_id": review_id,
+                                    "references": mock_refs,
+                                    "instructions": "test",
+                                    "prompt": "mock F L R B T Q",
                                 },
                             )
-                            denied_input = await strict.call_tool(
+                            assert unconfirmed.is_error
+                            wrong_source = await session.call_tool(
+                                "confirm_mock_inputs",
+                                {
+                                    "task_id": args["task_id"],
+                                    "artifact_id": "wrong-artifact",
+                                    "review_id": review_id,
+                                    "references": mock_refs,
+                                },
+                            )
+                            assert wrong_source.is_error
+                            declaration = await session.call_tool(
                                 "confirm_mock_inputs",
                                 {
                                     "task_id": args["task_id"],
@@ -517,7 +523,63 @@ main()
                                     "references": mock_refs,
                                 },
                             )
-                            assert denied_review.is_error and denied_input.is_error
+                            assert (
+                                not declaration.is_error
+                                and declaration.structured_content
+                            )
+                            decision_id = declaration.structured_content[
+                                "revision_decision_id"
+                            ]
+                            stale_inputs = await session.call_tool(
+                                "prepare_product_image",
+                                {
+                                    "task_id": args["task_id"],
+                                    "stage": "mock",
+                                    "artifact_id": artifact,
+                                    "review_id": review_id,
+                                    "references": [refs[1]],
+                                    "instructions": "test",
+                                    "prompt": "mock F L R B T Q",
+                                    "revision_decision_id": decision_id,
+                                },
+                            )
+                            assert stale_inputs.is_error
+                            assert (
+                                post_count.read_text() == "1"
+                                and query_count.read_text() == "1"
+                            )
+                            strict_params = StdioServerParameters(
+                                command=sys.executable,
+                                args=params.args,
+                                env={**env, "TEAM_MODE": "false"},
+                            )
+                            async with (
+                                stdio_client(strict_params) as (sr, sw),
+                                ClientSession(sr, sw) as strict,
+                            ):
+                                await strict.initialize()
+                                denied_review = await strict.call_tool(
+                                    "review_form",
+                                    {
+                                        "task_id": args["task_id"],
+                                        "revision": args["revision"],
+                                        "attempt_id": submit.structured_content[
+                                            "attempt_id"
+                                        ],
+                                        "artifact_id": artifact,
+                                        "decision": "accept",
+                                    },
+                                )
+                                denied_input = await strict.call_tool(
+                                    "confirm_mock_inputs",
+                                    {
+                                        "task_id": args["task_id"],
+                                        "artifact_id": artifact,
+                                        "review_id": review_id,
+                                        "references": mock_refs,
+                                    },
+                                )
+                                assert denied_review.is_error and denied_input.is_error
                     else:
                         review_id, mock_refs, decision_id = (
                             "test-review",
@@ -577,6 +639,10 @@ main()
                     )
                     assert not mock.is_error and mock.structured_content, mock
                     m = mock.structured_content
+                    if deferred:
+                        assert m["revision"] == 2
+                        assert m["stage_references"] == [artifact, "artwork"]
+                        assert m["execution_digest"] != args["execution_digest"]
                     if decision_id:
                         replay = await session.call_tool(
                             "prepare_product_image",

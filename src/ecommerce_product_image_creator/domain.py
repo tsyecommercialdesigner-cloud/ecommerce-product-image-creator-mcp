@@ -163,7 +163,8 @@ def validate_references(refs: list[Reference]) -> None:
         raise InputValidationError("Duplicate reference ID", field="ref_id")
     art = sum(ref.category == ReferenceCategory.ARTWORK for ref in refs)
     form = sum(ref.category == ReferenceCategory.FORM for ref in refs)
-    if not 1 <= art <= 2:
+    # Form can start without artwork. Mock requires it at the stage boundary.
+    if art > 2:
         raise InputValidationError(
             "Reference category count outside permitted range", category="artwork"
         )
