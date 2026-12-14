@@ -18,7 +18,7 @@ def reference(
     )
 
 
-@pytest.mark.parametrize("art,form", [(1, 1), (2, 6)])
+@pytest.mark.parametrize("art,form", [(0, 1), (0, 6), (1, 1), (2, 6)])
 def test_accepted_reference_counts_and_optional_view(art: int, form: int) -> None:
     refs = [reference(ReferenceCategory.ARTWORK, i) for i in range(art)] + [
         reference(ReferenceCategory.FORM, i + art, "image/jpeg") for i in range(form)
@@ -29,7 +29,7 @@ def test_accepted_reference_counts_and_optional_view(art: int, form: int) -> Non
 
 @pytest.mark.parametrize(
     "art,form,category",
-    [(0, 1, "artwork"), (3, 1, "artwork"), (1, 0, "form"), (1, 7, "form")],
+    [(0, 0, "form"), (3, 1, "artwork"), (1, 0, "form"), (1, 7, "form")],
 )
 def test_count_error_identifies_category(art: int, form: int, category: str) -> None:
     refs = [reference(ReferenceCategory.ARTWORK, i) for i in range(art)] + [

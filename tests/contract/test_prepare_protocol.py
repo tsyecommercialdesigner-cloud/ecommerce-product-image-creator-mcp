@@ -10,6 +10,123 @@ from ecommerce_product_image_creator.preparation import read_prepared
 from ecommerce_product_image_creator.storage import Store
 
 
+def test_discovered_reference_example_and_actionable_errors(tmp_path: Path):
+    root = tmp_path / "inputs"
+    state = tmp_path / "state"
+    state.mkdir()
+    for name in ("products/front.png", "design/label.jpg"):
+        path = root / name
+        path.parent.mkdir(parents=True)
+        Image.new("RGB", (4, 4), "blue").save(path)
+
+    async def run():
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "ecommerce_product_image_creator.server"],
+            env={
+                "PRODUCT_IMAGE_INPUT_ROOT": str(root),
+                "PRODUCT_IMAGE_STATE_DIR": str(state),
+                "PRODUCT_IMAGE_MAX_INPUT_BYTES": "100000",
+                "PRODUCT_IMAGE_MAX_PIXELS": "10000",
+                "PRODUCT_IMAGE_MAX_DECODED_BYTES": "100000",
+            },
+        )
+        async with stdio_client(params) as (r, w), ClientSession(r, w) as client:
+            await client.initialize()
+            tools = {
+                t.name: t.input_schema["properties"]
+                for t in (await client.list_tools()).tools
+            }
+            name = "prepare_product_image"
+            schema = tools[name]
+            assert any(
+                x.get("enum") == ["form", "mock"] for x in schema["stage"]["anyOf"]
+            )
+            item = next(
+                x["items"] for x in schema["references"]["anyOf"] if "items" in x
+            )
+            assert set(item["required"]) == {"ref_id", "category", "path", "mime"}
+            assert item["properties"]["category"]["enum"] == ["form", "artwork"]
+            assert (
+                tools["confirm_mock_inputs"]["references"]["items"]["required"]
+                == item["required"]
+            )
+            photos, refs = schema["references"]["examples"]
+            assert photos == refs[:1]
+            request = {
+                "stage": "form",
+                "prompt": "F L R B T Q",
+                "instructions": "create",
+                "references": refs,
+            }
+            for changes, expected in [
+                (
+                    {
+                        "references": [{"path": "products/front.png"}],
+                        "task_id": "laoguanjia-01",
+                    },
+                    "references[0]: missing or invalid ref_id, category, mime",
+                ),
+                ({"references": [{}]}, "ref_id, category, path, mime"),
+                ({"references": refs[1:]}, "1-6 form"),
+                (
+                    {"references": [refs[0], dict(refs[1], ref_id="front")]},
+                    "duplicate ref_id",
+                ),
+                (
+                    {"references": [refs[0], dict(refs[1], mime="image/png")]},
+                    "references[1].path/mime",
+                ),
+                (
+                    {"references": [dict(refs[0], path="private-marker.png"), refs[1]]},
+                    "PRODUCT_IMAGE_INPUT_ROOT",
+                ),
+                (
+                    {
+                        "references": [
+                            dict(refs[0], path="../private-marker.png"),
+                            refs[1],
+                        ]
+                    },
+                    "traversal",
+                ),
+                (
+                    {
+                        "references": [
+                            dict(refs[0], path="https://private-marker.invalid/x"),
+                            refs[1],
+                        ]
+                    },
+                    "no URLs",
+                ),
+                ({"stage": "private-marker"}, "form or mock"),
+                ({"task_id": "private-marker"}, "Omit task_id"),
+            ]:
+                error = await client.call_tool(name, {**request, **changes})
+                assert error.is_error and expected in error.model_dump_json(), error
+                assert "private-marker" not in error.model_dump_json()
+            missing = await client.call_tool(
+                "get_product_image_task", {"task_id": "missing"}
+            )
+            assert missing.is_error and "Task not found" in missing.model_dump_json()
+            result = await client.call_tool(name, {**request, "references": photos})
+            assert not result.is_error and result.structured_content
+            output = result.structured_content
+            assert output["packaging_versions"]["status"] == "not_provided"
+            assert output["stage_references"] == ["front"]
+            saved = read_prepared(Store(state / "tasks.sqlite"), output["task_id"], 1)
+            assert (
+                saved["reference_bytes"][0]
+                == (root / "products/front.png").read_bytes()
+            )
+            view = await client.call_tool(
+                "get_product_image_task", {"task_id": output["task_id"]}
+            )
+            assert view.structured_content and view.structured_content["attempts"] == []
+
+    asyncio.run(run())
+
+
 def test_prepare_tool_is_discoverable_and_never_authorizes(tmp_path: Path):
     root = tmp_path / "input"
     root.mkdir()

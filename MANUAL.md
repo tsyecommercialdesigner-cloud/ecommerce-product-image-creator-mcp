@@ -131,19 +131,27 @@ TEAM_DOWNLOAD_HOSTS = 'files.anyroutes.cn'
 
 ## 4. 使用
 
-1. 将有使用权的商品形态照片和包装设计素材放入 `runtime-data/inputs`。告诉 Agent 使用 `prepare_product_image` 准备 Form，提供至少一张 `form` 和一张 `artwork` 参考图、说明及提示词，明确选择 Sunburst 或 Flare，输出一张标记 F/L/R/B/T/Q 的组合图。当前 Form 请求登记两类素材，实际绘图参考仅选用 `form`；准备只冻结输入和提示词，不生成图片。
+> 版本提示：以下仅用商品照片的流程适用于当前源码。按本手册安装的 v0.1.0 仍需在准备 Form 时同时登记 1–2 张设计图并使用本机绝对路径。
+
+1. 将有使用权的 1–6 张商品形态照片放入 `runtime-data/inputs`。告诉 Agent 使用 `prepare_product_image` 准备 Form，提供 `form` 参考图、说明及提示词，明确选择 Sunburst 或 Flare，输出一张标记 F/L/R/B/T/Q 的组合图。可提前登记 1–2 张 `artwork` 设计图，Form 绘图只发送形态图。准备只冻结输入和提示词，不生成图片。
 2. 核对图片、提示词、模型和费用风险。管理员启用生成后，让 Agent 使用 Prepare 返回的身份与摘要调用 `submit_product_image` 一次；一次提交可能收费。不要让 Agent 自行循环重试或切换模型。
 3. 使用 `get_product_image_task` 查看本地状态。管理员启用查询后，明确要求 `refresh_remote=true` 查询原任务；启用下载且来源检查通过时会交付图片。若为 pending，可稍后由用户再次明确刷新；状态 unknown 或超时先检查原任务，禁止盲目重新生成。
 4. 图片交付后人工检查六个视角及商品结构。`get_product_image_file` 读取已登记原图，可让 Host 保存到自身工作区；本地路径仍可作为备用。Codex CLI 终端不能直接内嵌图片；Claude Desktop 已观察到文件卡片及侧边预览，DSH Desktop 已观察到 Markdown 图片正文展示，实际显示取决于 Host。
 5. 在 Team 模式下，成员查看 Form 后明确告知 Agent 接受或拒绝；Agent 使用 `review_form` 记录该 Task、Revision、Attempt 和 Artifact 的决定。接受范围为内部概念原型及后续 Mock，未提供的商品结构须另行核实。记录的来源是本地声明，Server 不能独立验证真人身份；Host 不应在成员未作决定时自行调用。Strict 模式下该入口拒绝。
-6. Mock 使用已接受的 Form 和有权使用的设计素材。若更换设计素材，先由成员明确确认，调用 `confirm_mock_inputs`，再用返回的 `revision_decision_id` 调用 `prepare_product_image` 准备 Mock；素材未变时无需该 ID。审核和确认仅写本地记录，不生成图片；准备后仍须另行明确提交。Form 通过不代表 Mock 自动通过。
+6. 如果只需要形态图，到这里即可结束。准备 Mock 时，使用原任务的 `task_id`、已接受的 `artifact_id` 和 `review_id`，在 `references` 中只提供 1–2 张有权使用的 `artwork` 设计图。首次补交或沿用原设计可直接准备；若更换既有设计，先由成员明确确认，调用 `confirm_mock_inputs`，再用返回的 `revision_decision_id` 准备 Mock。准备后仍须另行明确提交。Form 通过不代表 Mock 自动通过。
 
-例如，将本人有权使用的图片分别保存为 `runtime-data/inputs/product.png` 和 `runtime-data/inputs/design.png` 后，可向已连接的 Agent 发送：
+**首次准备常见问题**
+
+- 新建 Form 省略 `task_id`，使用 Server 返回的 ID 查询。Form 指形态阶段，无需先在 Claude 创建工件。
+- 每张图都需要唯一的 `ref_id`、`category`（`form` 或 `artwork`）、`path` 和与内容一致的 `mime`（`image/png` 或 `image/jpeg`）。见 [完整参数示例](README.md#首次准备商品图本地免费)。
+- Claude 的 `/sessions/…/mnt/…` 是沙箱路径。请将文件放入 Windows Server 配置的 `PRODUCT_IMAGE_INPUT_ROOT`，并提供该目录内的 Windows 绝对路径。当前源码还支持相对该目录的路径。仅将目录附加到 Claude 不会改变 Server 输入目录。
+- 只有商品照片时，`packaging_versions.status=not_provided` 是正常结果，无需添加占位图。Prepare 只创建本地草稿，未成功时不要提交生成。
+
+例如，将商品照片保存为 `runtime-data/inputs/product.png` 后，可向已连接当前源码的 Agent 发送：
 
 ```text
 只使用 ecommerce-product-image-creator。先不生成：用
 D:/MCP/ecommerce-product-image-creator-mcp/runtime-data/inputs/product.png 作为 form，
-D:/MCP/ecommerce-product-image-creator-mcp/runtime-data/inputs/design.png 作为 artwork，
 准备 Sunburst Form：一张白底六视角组合图，标记 F/L/R/B/T/Q，保持商品形状。
 展示准备结果、模型、费用是否已知和输入摘要，等待我确认，先不要调用 Submit。
 ```

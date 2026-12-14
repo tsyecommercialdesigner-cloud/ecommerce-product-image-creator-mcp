@@ -194,10 +194,11 @@ def test_stdio_business_schemas_calls_and_read_only_boundaries(tmp_path: Path) -
                 assert {
                     x["type"] for x in prepare_schema["properties"]["stage"]["anyOf"]
                 } == {"string", "null"}
-                assert all(
-                    "enum" not in x
+                assert next(
+                    x["enum"]
                     for x in prepare_schema["properties"]["stage"]["anyOf"]
-                )
+                    if x["type"] == "string"
+                ) == ["form", "mock"]
                 assert {
                     x["type"] for x in query_schema["properties"]["revision"]["anyOf"]
                 } == {"integer", "null"}

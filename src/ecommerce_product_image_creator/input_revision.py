@@ -8,7 +8,11 @@ from contextlib import closing
 from typing import Any
 
 from ecommerce_product_image_creator.config import team_mode_enabled
-from ecommerce_product_image_creator.preparation import PreparationError, read_prepared
+from ecommerce_product_image_creator.preparation import (
+    PreparationError,
+    _first_mock_artwork,
+    read_prepared,
+)
 from ecommerce_product_image_creator.storage import Store
 
 
@@ -236,7 +240,11 @@ def input_revision_gate_locked(
             r: [x for x in json.loads(c)["references"] if x["category"] in categories]
             for r, c in contexts
         }
-        return by_revision[prior[0]] == by_revision[revision]
+        before, after = by_revision[prior[0]], by_revision[revision]
+        return before == after or (
+            current[0] == "mock"
+            and _first_mock_artwork(db, task_id, prior[0], before, after)
+        )
     return all(
         not row[1]
         and row[2] > time.time()
