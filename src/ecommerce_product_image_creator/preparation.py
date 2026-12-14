@@ -111,6 +111,25 @@ def _conflicts(value: list[str] | None) -> list[str]:
     return list(value)
 
 
+def _first_mock_artwork(
+    db: sqlite3.Connection,
+    task_id: str,
+    prior_revision: int,
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+) -> bool:
+    """The first artwork after a photo-only Form replaces no prior design."""
+    return (
+        not before
+        and 1 <= len(after) <= 2
+        and db.execute(
+            "SELECT stage FROM prepared_execution WHERE task_id=? AND revision=?",
+            (task_id, prior_revision),
+        ).fetchone()
+        == ("form",)
+    )
+
+
 def _preserved_inputs(
     db: sqlite3.Connection,
     task_id: str,
@@ -133,7 +152,10 @@ def _preserved_inputs(
         for r in json.loads(_input_context(refs, "comparison"))["references"]
         if r["category"] in categories
     ]
-    return before == after
+    return before == after or (
+        categories == {"artwork"}
+        and _first_mock_artwork(db, task_id, revision, before, after)
+    )
 
 
 def _input_context(refs: list[Reference], instructions: str) -> str:
@@ -229,8 +251,14 @@ def prepare_form(
                 )
             )
             frozen.append(image.data)
-        except (KeyError, ValueError, FileSafetyError, TypeError):
-            raise PreparationError(f"Invalid reference at index {index}") from None
+        except FileSafetyError as error:
+            raise PreparationError(
+                f"references[{index}].path/mime: {error}. Check local file under PRODUCT_IMAGE_INPUT_ROOT and actual PNG/JPEG format."
+            ) from None
+        except (KeyError, ValueError, TypeError):
+            raise PreparationError(
+                f"references[{index}]: check ref_id, category, path, mime and optional observations"
+            ) from None
     try:
         validate_task_input(prepared, instructions)
     except InputValidationError as error:
@@ -270,9 +298,12 @@ def prepare_form(
                     "SELECT MAX(revision) FROM prepared_execution WHERE task_id=?",
                     (task_id,),
                 ).fetchone()
+                if current is None:
+                    raise PreparationError(
+                        "Task not found. Omit task_id for a new Form."
+                    )
                 if (
-                    current is None
-                    or current[0] not in {"draft", "awaiting_confirmation", "ready"}
+                    current[0] not in {"draft", "awaiting_confirmation", "ready"}
                     or latest is None
                     or latest[0] is None
                 ):
@@ -643,7 +674,9 @@ def read_prepared(store: Store, task_id: str, revision: int) -> dict[str, Any]:
                 raise PreparationError("Stored snapshot integrity failure")
             if row[3] == "mock" and (
                 source_row is None
-                or not refs
+                or not 2 <= len(refs) <= 3
+                or refs[0][3] != "form"
+                or any(ref[3] != "artwork" for ref in refs[1:])
                 or source_row[1] != refs[0][2]
                 or source_row[3] != refs[0][0]
                 or source_review
@@ -742,7 +775,9 @@ def _response_details(store: Store, task_id: str, revision: int) -> dict[str, An
                 {"ref_id": r["ref_id"], "version": r.get("version")} for r in artwork
             ],
             "confirmation": "unverified",
-            "status": "multiple_declared_versions"
+            "status": "not_provided"
+            if not artwork
+            else "multiple_declared_versions"
             if len({r["version"] for r in artwork if r.get("version")}) > 1
             else "unconfirmed",
         },
@@ -1058,9 +1093,13 @@ def prepare_mock(
                         )
                     )
                     frozen.append(value.data)
-                except (KeyError, ValueError, OSError):
+                except FileSafetyError as error:
                     raise PreparationError(
-                        f"Invalid artwork at index {index}"
+                        f"references[{index}].path/mime: {error}. Check local artwork under PRODUCT_IMAGE_INPUT_ROOT and actual PNG/JPEG format."
+                    ) from None
+                except (KeyError, ValueError, OSError, TypeError):
+                    raise PreparationError(
+                        f"references[{index}]: check artwork ref_id, category, path, mime and optional observations"
                     ) from None
             if len({ref.ref_id for ref in refs}) != len(refs):
                 raise PreparationError("Duplicate reference identifier")

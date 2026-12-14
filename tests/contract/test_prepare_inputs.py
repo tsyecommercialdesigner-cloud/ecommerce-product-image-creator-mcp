@@ -47,7 +47,7 @@ def prepare(tmp_path: Path, refs: list[dict[str, str]], **kwargs: str):
     )
 
 
-@pytest.mark.parametrize("art,form", [(1, 1), (1, 6), (2, 1), (2, 6)])
+@pytest.mark.parametrize("art,form", [(0, 1), (0, 6), (1, 1), (1, 6), (2, 1), (2, 6)])
 def test_form_prepare_freezes_and_recovers(tmp_path: Path, art: int, form: int):
     refs = setup_inputs(tmp_path, art, form)
     before = Path(refs[-1]["path"]).read_bytes()
@@ -67,7 +67,7 @@ def test_form_prepare_freezes_and_recovers(tmp_path: Path, art: int, form: int):
 
 @pytest.mark.parametrize(
     "art,form,category",
-    [(0, 1, "artwork"), (3, 1, "artwork"), (1, 0, "form"), (1, 7, "form")],
+    [(0, 0, "form"), (3, 1, "artwork"), (1, 0, "form"), (1, 7, "form")],
 )
 def test_count_errors_are_localized(tmp_path: Path, art: int, form: int, category: str):
     with pytest.raises(PreparationError, match=category):

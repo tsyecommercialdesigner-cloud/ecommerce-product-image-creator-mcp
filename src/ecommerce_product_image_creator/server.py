@@ -5,13 +5,13 @@ import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from mcp import types
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from ecommerce_product_image_creator import config, offline_submission
 from ecommerce_product_image_creator.artifact_reader import (
@@ -39,6 +39,106 @@ from ecommerce_product_image_creator.preparation import (
 from ecommerce_product_image_creator.storage import ResourceBudget, Store
 from ecommerce_product_image_creator.task_view import ReadOnlyStore, read_task_view
 from ecommerce_product_image_creator.tasks import LocalEligibility, OperationScope
+
+_REQUIRED = ("ref_id", "category", "path", "mime")
+_EXAMPLES = [
+    {
+        "ref_id": "front",
+        "category": "form",
+        "path": "products/front.png",
+        "mime": "image/png",
+    },
+    {
+        "ref_id": "label",
+        "category": "artwork",
+        "path": "design/label.jpg",
+        "mime": "image/jpeg",
+    },
+]
+_REFERENCE_SCHEMA: dict[str, Any] = {
+    "required": list(_REQUIRED),
+    "properties": {
+        "ref_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique within the task inputs",
+        },
+        "category": {"type": "string", "enum": ["form", "artwork"]},
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Local file under PRODUCT_IMAGE_INPUT_ROOT, relative to that directory or absolute. No sandbox paths or URLs.",
+        },
+        "mime": {"type": "string", "enum": ["image/png", "image/jpeg"]},
+        **{
+            k: {"type": ["string", "null"]}
+            for k in ("view", "region", "version", "importance", "purpose")
+        },
+        "observations": {
+            "type": ["array", "null"],
+            "items": {"type": "object"},
+        },
+    },
+    "examples": _EXAMPLES,
+}
+_ReferenceInput = Annotated[dict[str, Any], Field(json_schema_extra=_REFERENCE_SCHEMA)]
+
+
+def _local_references(
+    root: Path, refs: list[dict[str, Any]], stage: str
+) -> list[dict[str, Any]]:
+    """Resolve only against the configured input root. Leave link checks to read_reference."""
+    result = []
+    ids = set()
+    for index, item in enumerate(refs):
+        prefix = f"references[{index}]: "
+        missing = [
+            k
+            for k in _REQUIRED
+            if not isinstance(item.get(k), str) or not item[k].strip()
+        ]
+        if missing:
+            present = ", ".join(k for k in _REQUIRED if k in item) or "none"
+            raise ToolError(
+                prefix
+                + f"missing or invalid {', '.join(missing)}; recognized keys: {present}. "
+                'Use {"ref_id":"front","category":"form","path":"products/front.png","mime":"image/png"} for a local photo; use category artwork for design.'
+            )
+        if item["ref_id"] in ids:
+            raise ToolError(prefix + "duplicate ref_id; use distinct IDs")
+        ids.add(item["ref_id"])
+        if item["category"] not in ("form", "artwork"):
+            raise ToolError(prefix + "category must be form or artwork")
+        if stage == "mock" and item["category"] != "artwork":
+            raise ToolError(
+                prefix
+                + "Mock accepts artwork only; use artifact_id for the reviewed Form"
+            )
+        if item["mime"] not in ("image/png", "image/jpeg"):
+            raise ToolError(prefix + "mime must be image/png or image/jpeg")
+        path = Path(item["path"])
+        if (
+            ".." in path.parts
+            or ":" in item["path"][len(path.drive) :]
+            or (path.anchor and not path.is_absolute())
+            or not path.name
+            or (path.is_absolute() and not path.is_relative_to(root))
+        ):
+            raise ToolError(
+                prefix
+                + "path must be a local file under PRODUCT_IMAGE_INPUT_ROOT; no URLs, sandbox paths or traversal"
+            )
+        result.append({**item, "path": str(root / path)})
+    form = sum(item["category"] == "form" for item in result)
+    if stage == "mock" and not 1 <= len(result) <= 2:
+        raise ToolError(
+            "Mock requires 1-2 artwork designs and a reviewed Form artifact."
+        )
+    if stage == "form" and (not 1 <= form <= 6 or len(result) - form > 2):
+        raise ToolError(
+            "Form requires 1-6 form photos. Artwork is optional (0-2 designs) until Mock."
+        )
+    return result
 
 
 class _SanitizedMCPServer(MCPServer):
@@ -91,6 +191,10 @@ class _SanitizedMCPServer(MCPServer):
             if isinstance(error, UnexpectedToolError):
                 raise UnexpectedToolError("Tool execution failed") from None
             if isinstance(error.__cause__, ValidationError):
+                if name in {"prepare_product_image", "confirm_mock_inputs"}:
+                    raise ToolError(
+                        "Invalid tool arguments: references must be an array of objects with ref_id, category, path, mime; stage for preparation must be form or mock"
+                    ) from None
                 raise ToolError("Invalid tool arguments") from None
             raise
 
@@ -367,6 +471,11 @@ def get_product_image_task(
         if not single_artifact:
             from .team_delivery import advance
 
+            if not (state / "tasks.sqlite").exists():
+                raise ToolError(
+                    "Task not found. Start with prepare_product_image stage=form without task_id."
+                )
+
             reconciliation = None
             if (
                 refresh_remote
@@ -421,7 +530,11 @@ def get_product_image_task(
         ):
             raise ToolError("Artifact file cannot be safely previewed")
         return artifact
-    except (ArtifactReadError, KeyError, OSError, ValueError, sqlite3.Error):
+    except (ArtifactReadError, KeyError, OSError, ValueError, sqlite3.Error) as error:
+        if isinstance(error, ValueError) and str(error) == "task_not_found":
+            raise ToolError(
+                "Task not found. Use the task_id returned by prepare_product_image."
+            ) from None
         raise ToolError("Artifact query could not be safely completed") from None
 
 
@@ -502,7 +615,7 @@ def review_form(
     description="Record an explicit Team decision to change Mock artwork; no generation. The Host must obtain the member's confirmation first.",
 )
 def confirm_mock_inputs(
-    task_id: str, artifact_id: str, review_id: str, references: list[dict[str, Any]]
+    task_id: str, artifact_id: str, review_id: str, references: list[_ReferenceInput]
 ) -> dict[str, Any]:
     from .review import ReviewError
     from .team_member import confirm_mock_inputs as record_inputs
@@ -517,7 +630,7 @@ def confirm_mock_inputs(
             task_id,
             artifact_id,
             review_id,
-            references,
+            _local_references(root, references, "mock"),
         )
     except (
         ArtifactReadError,
@@ -535,17 +648,27 @@ def confirm_mock_inputs(
 
 @server.tool(
     name="prepare_product_image",
-    description="Prepare an offline stage snapshot; no image generation or authorization.",
+    description="Prepare locally without generation or authorization. Start with stage=form, instructions, prompt and 1-6 form photos; omit task_id. No prior artifact or artwork needed. Optional artwork (0-2 designs) is not sent for Form. After submit, delivery and review_form acceptance, prepare mock with task_id, artifact_id, review_id and 1-2 artwork designs only. First artwork needs no revision decision; confirm replacements via confirm_mock_inputs. To recover, pass only task_id and recovery_revision.",
 )
 def prepare_product_image(
-    references: list[dict[str, Any]] | None = None,
+    references: Annotated[
+        list[_ReferenceInput] | None, Field(examples=[_EXAMPLES[:1], _EXAMPLES])
+    ] = None,
     instructions: str | None = None,
     prompt: str | None = None,
-    stage: str | None = None,
+    stage: Annotated[
+        Literal["form", "mock"] | None,
+        Field(
+            description="Start with form. Mock requires a delivered and accepted Form. Omit for recovery."
+        ),
+    ] = None,
     model: str = "gpt-image-2.5-sunburst",
     endpoint: str = "https://ai.t8star.org/v1/images/edits?async=true",
     grouping: str = "reverse",
-    task_id: str | None = None,
+    task_id: Annotated[
+        str | None,
+        Field(description="Omit for new Form; reuse only a server-issued task ID."),
+    ] = None,
     artifact_id: str | None = None,
     review_id: str | None = None,
     structure_conflicts: list[str] | None = None,
@@ -598,6 +721,7 @@ def prepare_product_image(
             raise PreparationError(
                 "Preparation requires references, instructions, prompt and stage"
             )
+        references = _local_references(root, references, stage)
         if stage == "mock":
             if not task_id or not artifact_id or not review_id:
                 raise PreparationError(
