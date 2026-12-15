@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -77,7 +78,10 @@ class _Server(MCPServer):
             raise
 
 
-server = _Server("ecommerce-product-image-creator")
+server = _Server(
+    "ecommerce-product-image-creator",
+    version=version("ecommerce-product-image-creator-mcp"),
+)
 
 
 def _budget() -> ResourceBudget:
