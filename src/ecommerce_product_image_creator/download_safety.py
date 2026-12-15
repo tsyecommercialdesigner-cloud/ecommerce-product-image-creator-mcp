@@ -1,17 +1,14 @@
-"""Fail-closed artifact download primitives; production sources remain unverified."""
+"""One-shot image download with bounded DNS, pinned HTTPS and content checks."""
 
-import hashlib
 import ipaddress
 import math
 import re
 import time
-from contextlib import closing
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import artifact_locator, preparation
-from .storage import ResourceBudget, Store, validate_image_bytes
+from .image_files import ResourceBudget, validate_image_bytes
 
 
 class DownloadError(ValueError):
@@ -49,58 +46,20 @@ class DownloadLimits:
             raise ValueError("download_limits_invalid")
 
 
-@dataclass(frozen=True)
-class DownloadCandidate:
-    locator_id: str
-    sha256: str
-    mime: str
-    data: bytes = field(repr=False)
+def _team_host(host: str, port: int) -> bool:
+    import os
 
-
-def _verify_download_scope(
-    locator: artifact_locator.LocatorEvidence, url: str, digest: str, mime: str
-) -> bool:
-    """Production has no trusted URL, digest, access or charge authorization."""
-    from .team_artifact_evidence import allowed_host, recorded
-    from .team_query_policy import enabled, response, url_hash
-
-    if (
-        not enabled()
-        or locator.source != "team-gateway"
-        or locator.handle != url_hash(url)
-    ):
-        return False
-    host, _ = _target(url)
-    captured = response()
-    if not allowed_host(host):
-        return False
-    if recorded(locator, digest or None, mime or None, url):
-        return True
-    return bool(
-        isinstance(captured, tuple)
-        and captured[1] == locator.observation_id
-        and not digest
-        and not mime
-    )
-
-
-def _resolve(host: str, port: int) -> tuple[str, ...]:
-    """No production DNS resolver is enabled."""
-    raise ValueError("download_resolver_unavailable")
-
-
-def _verify_dns_policy(host: str, port: int) -> bool:
-    """No production DNS/network policy has been approved."""
-    from .team_artifact_evidence import allowed_host
-    from .team_query_policy import enabled
-
-    return enabled() and port == 443 and allowed_host(host)
+    return port == 443 and host in {
+        name.strip().lower()
+        for name in os.environ.get("TEAM_DOWNLOAD_HOSTS", "").split(",")
+        if name.strip()
+    }
 
 
 def _open_pinned(
     url: str, hostname: str, addresses: tuple[str, ...], limits: DownloadLimits
 ) -> Any:
-    """Open a fresh verified connection; the default source and resolver reject."""
+    """Open a fresh verified connection to a validated public address."""
     from .pinned_https import open_pinned
 
     return open_pinned(url, hostname, addresses, limits)
@@ -162,27 +121,22 @@ def _target(url: str) -> tuple[str, int]:
         raise ValueError("download_url_invalid") from None
 
 
-def _addresses(
-    host: str, port: int, limits: DownloadLimits | None = None
-) -> tuple[str, ...]:
+def _addresses(host: str, port: int, limits: DownloadLimits) -> tuple[str, ...]:
     from .dns_isolation import DNSResolutionError, resolve_in_process
 
+    if (
+        not _team_host(host, port)
+        or limits.dns_seconds is None
+        or limits.dns_max_answers is None
+    ):
+        raise DNSResolutionError("download_dns_unverified")
     try:
-        if (
-            limits is not None
-            and limits.dns_seconds is not None
-            and limits.dns_max_answers is not None
-        ):
-            if not _verify_dns_policy(host, port):
-                raise DNSResolutionError("download_dns_unverified")
-            raw = resolve_in_process(
-                host,
-                port,
-                min(limits.dns_seconds, limits.total_seconds),
-                limits.dns_max_answers,
-            )
-        else:
-            raw = _resolve(host, port)
+        raw = resolve_in_process(
+            host,
+            port,
+            min(limits.dns_seconds, limits.total_seconds),
+            limits.dns_max_answers,
+        )
         if not raw:
             raise ValueError("dns_unavailable")
         result = []
@@ -208,45 +162,13 @@ def _addresses(
         raise ValueError("download_dns_unverified") from None
 
 
-def fetch_candidate(
-    store: Store,
-    locator_id: str,
-    url: str,
-    digest: str,
-    mime: str,
-    limits: DownloadLimits,
-    image_budget: ResourceBudget,
-) -> DownloadCandidate:
-    """Acquire an offline candidate only; this does not publish or update SQLite."""
-    team_local = digest == "" and mime == ""
-    if (
-        (not team_local and not re.fullmatch(r"[0-9a-f]{64}", digest))
-        or (not team_local and mime not in ("image/png", "image/jpeg"))
-        or limits.max_bytes > image_budget.max_file_bytes
-    ):
-        raise ValueError("download_scope_invalid")
-    evidence = artifact_locator.read_locator(store, locator_id)
-    if (
-        evidence is None
-        or (team_local and evidence.source != "team-gateway")
-        or evidence.expires <= time.time()
-        or not _verify_download_scope(evidence, url, digest, mime)
-    ):
-        raise ValueError("download_source_unverified")
-    with closing(store._connect()) as db:
-        if not artifact_locator._checked(db, store, evidence):
-            raise ValueError("download_source_unverified")
-        if evidence.stage == "mock":
-            preparation.check_mock_review_current(
-                db, evidence.task_id, evidence.revision
-            )
+def fetch_image(
+    url: str, limits: DownloadLimits, image_budget: ResourceBudget
+) -> tuple[bytes, str, str]:
+    """Fetch one validated image. Its SHA-256 is calculated locally."""
     host, port = _target(url)
     start = _monotonic()
-    addresses = (
-        _addresses(host, port, limits)
-        if limits.dns_seconds is not None
-        else _addresses(host, port)
-    )
+    addresses = _addresses(host, port, limits)
     remaining = limits.total_seconds - (_monotonic() - start)
     if remaining <= 0:
         raise DownloadError("download_deadline_exceeded")
@@ -263,12 +185,8 @@ def fetch_candidate(
                 .strip()
                 .lower()
             )
-            if response_mime not in ("image/png", "image/jpeg") or (
-                not team_local and response_mime != mime
-            ):
+            if response_mime not in ("image/png", "image/jpeg"):
                 raise DownloadError("download_mime_mismatch")
-            if team_local:
-                mime = response_mime
             length = response.headers.get("content-length")
             if length is not None and (
                 not length.isascii()
@@ -296,25 +214,5 @@ def fetch_candidate(
             raise DownloadError(str(exc)) from None
         raise ValueError("download_failed") from None
     result = bytes(data)
-    computed = hashlib.sha256(result).hexdigest()
-    if not team_local and computed != digest:
-        raise ValueError("download_digest_mismatch")
-    validate_image_bytes(result, mime, image_budget)
-    if team_local:
-        from .team_artifact_evidence import record
-
-        digest = computed
-        record(evidence, url, digest, mime)
-    with closing(store._connect()) as db:
-        if (
-            artifact_locator.read_locator(store, locator_id) != evidence
-            or evidence.expires <= time.time()
-            or not _verify_download_scope(evidence, url, digest, mime)
-            or not artifact_locator._checked(db, store, evidence)
-        ):
-            raise ValueError("download_source_changed")
-        if evidence.stage == "mock":
-            preparation.check_mock_review_current(
-                db, evidence.task_id, evidence.revision
-            )
-    return DownloadCandidate(locator_id, digest, mime, result)
+    digest = validate_image_bytes(result, response_mime, image_budget).sha256
+    return result, response_mime, digest

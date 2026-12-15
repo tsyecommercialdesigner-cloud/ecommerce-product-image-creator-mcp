@@ -1,4 +1,4 @@
-"""Request-scoped, killable DNS subprocess; caller must separately authorize it."""
+"""Bound DNS lookup time and answer count for an allowed download host."""
 
 import json
 import math

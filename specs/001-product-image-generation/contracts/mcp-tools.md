@@ -1,6 +1,20 @@
 # MCP 工具契约
 
-## 当前实现状态（2026-11-13）
+## 当前开发版 · 无状态 Team 接口
+
+仅提供三个 stdio 工具。参数类型、数量、默认值和调用示例见[成员手册第 7 节](../../../MANUAL.md#7-mcp-工具与资源清单)。调用方依据工具发现结果选择对应版本。
+
+- `generate_form(photos, prompt, preview_only=true, model=...)` 只接收 1–6 张同一商品的照片。
+- `generate_mock(form_image, artwork, prompt, preview_only=true, model=...)` 将外部或本项目的 Form 原件排在第一位，随后是 1–2 张设计图。无需审核、修订、签名、任务 ID 或素材确认。成员自主决定是否采用 Form。
+- `get_product_image_task(upstream_task_id, download=false, output_dir=null)` 显式查询原网关任务一次。只有返回 ID 匹配、状态成功、唯一结果 URL 合法且配置允许时才可按需下载。返回原图 ImageContent，按需另存到现有目录的新文件。摘要是本地校验值。
+
+生成工具默认只读本机，校验实际图片，返回最终提示词。真实生成重新读取文件，显式关闭预检后每次调用最多一次 POST，收费可能未知。Agent 负责核对内容、保存上游回执和原图、防止重复调用。未取得回执时不能认定未收费。服务不自动重试、不切换模型、不保存状态。失败使用 MCP 错误结果，保留可确定的上游状态。
+
+## 历史接口归档
+
+以下六工具、独立授权、持久化和重试条文仅供查阅旧版。开发版不注册旧接口，历史本地任务 ID 不能当作网关 ID。
+
+## 已验收范围及历史约定（2026-11-13）
 
 本地 stdio 已提供 Prepare、Submit、Get Task 及读取已登记原图的 `get_product_image_file`。Team Mode 默认选择，生成、查询及下载开关默认关闭；已启用时的业务操作和限制见 [成员手册](../../../MANUAL.md)。Sunburst 和 Flare 的 Form、Mock 在指定输入组合下已完成真实图片验收，结果见 [验收记录](../evidence/mvp-team-acceptance-20261113.md)。以下历史契约仍包含早期 Strict 授权及候选接口描述；其中未实现、待联调和自动重试条文不得直接视为当前 Team 实现。
 
