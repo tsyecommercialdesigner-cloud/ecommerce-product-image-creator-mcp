@@ -60,6 +60,8 @@ def _limits():
 
 
 def test_policy_defaults_reject_without_starting_worker(monkeypatch):
+    monkeypatch.delenv("TEAM_DOWNLOAD_HOSTS", raising=False)
+
     def fail(*_args):
         raise AssertionError("worker must not start")
 
@@ -70,14 +72,18 @@ def test_policy_defaults_reject_without_starting_worker(monkeypatch):
 
 @pytest.mark.parametrize("host", ["mixed.test", "mapped.test", "empty.test"])
 def test_isolated_dns_rejects_mixed_mapped_and_empty(host, monkeypatch):
-    monkeypatch.setattr(download_safety, "_verify_dns_policy", lambda *_: True)
+    monkeypatch.setenv(
+        "TEAM_DOWNLOAD_HOSTS", "mixed.test,mapped.test,empty.test,safe.test,same.test"
+    )
     monkeypatch.setattr(dns_isolation, "_dns_worker", _worker_result)
     with pytest.raises(ValueError, match="download_dns_unverified"):
         download_safety._addresses(host, 443, _limits())
 
 
 def test_isolated_dns_accepts_all_public_addresses(monkeypatch):
-    monkeypatch.setattr(download_safety, "_verify_dns_policy", lambda *_: True)
+    monkeypatch.setenv(
+        "TEAM_DOWNLOAD_HOSTS", "mixed.test,mapped.test,empty.test,safe.test,same.test"
+    )
     monkeypatch.setattr(dns_isolation, "_dns_worker", _worker_result)
     assert download_safety._addresses("safe.test", 443, _limits()) == (
         "1.1.1.1",
@@ -89,7 +95,9 @@ def test_each_request_runs_fresh_dns_worker(tmp_path, monkeypatch):
     state = tmp_path / "dns-state.txt"
     state.write_text("0", encoding="ascii")
     monkeypatch.setenv("T049_DNS_TEST_STATE", str(state))
-    monkeypatch.setattr(download_safety, "_verify_dns_policy", lambda *_: True)
+    monkeypatch.setenv(
+        "TEAM_DOWNLOAD_HOSTS", "mixed.test,mapped.test,empty.test,safe.test,same.test"
+    )
     monkeypatch.setattr(dns_isolation, "_dns_worker", _worker_rotate)
     assert download_safety._addresses("same.test", 443, _limits()) == ("1.1.1.1",)
     assert download_safety._addresses("same.test", 443, _limits()) == ("8.8.8.8",)

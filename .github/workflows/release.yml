@@ -79,7 +79,7 @@ jobs:
               async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
                   await session.initialize()
                   names = {tool.name for tool in (await session.list_tools()).tools}
-                  assert {'prepare_product_image', 'submit_product_image', 'get_product_image_task'} <= names, names
+                  assert {'generate_form', 'generate_mock', 'get_product_image_task'} == names, names
 
           asyncio.run(main())
           '@ | uv run --no-sync python -

@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from ecommerce_product_image_creator import storage
-from ecommerce_product_image_creator.storage import (
+from ecommerce_product_image_creator import image_files
+from ecommerce_product_image_creator.image_files import (
     FileSafetyError,
     ResourceBudget,
     read_reference,
@@ -35,31 +35,32 @@ def test_image_bytes_and_digest(
     image = tmp_path / "product.img"
     raw = image_bytes(fmt)
     image.write_bytes(raw)
-    snapshot = read_reference(tmp_path, image, mime, budget)
+    snapshot = read_reference(image, mime, budget)
     assert snapshot.data == raw
     assert snapshot.sha256 == hashlib.sha256(raw).hexdigest()
     assert snapshot.mime == mime
 
 
-def test_rejects_outside_root_and_invalid_data(
+def test_cross_directory_read_and_invalid_data(
     tmp_path: Path, budget: ResourceBudget
 ) -> None:
     root = tmp_path / "input"
     root.mkdir()
     other = tmp_path / "other.png"
     other.write_bytes(image_bytes("PNG"))
+    assert read_reference(other, "image/png", budget).data == other.read_bytes()
     with pytest.raises(FileSafetyError):
-        read_reference(root, other, "image/png", budget)
+        read_reference(Path("relative.png"), "image/png", budget)
     corrupt = root / "bad.png"
     corrupt.write_bytes(image_bytes("PNG")[:20])
     with pytest.raises(FileSafetyError):
-        read_reference(root, corrupt, "image/png", budget)
+        read_reference(corrupt, "image/png", budget)
     valid = root / "valid.png"
     valid.write_bytes(image_bytes("PNG"))
     with pytest.raises(FileSafetyError):
-        read_reference(root, valid, "image/jpeg", budget)
+        read_reference(valid, "image/jpeg", budget)
     with pytest.raises(FileSafetyError):
-        read_reference(root, root / "missing", "image/png", budget)
+        read_reference(root / "missing", "image/png", budget)
 
 
 def test_resource_budgets_are_caller_supplied(tmp_path: Path) -> None:
@@ -71,7 +72,7 @@ def test_resource_budgets_are_caller_supplied(tmp_path: Path) -> None:
         ResourceBudget(10000, 1000, 20),
     ):
         with pytest.raises(FileSafetyError):
-            read_reference(tmp_path, image, "image/png", budget)
+            read_reference(image, "image/png", budget)
 
 
 def test_detects_change_during_read(
@@ -91,9 +92,9 @@ def test_detects_change_during_read(
                 stream.write(b"changed")
         return result
 
-    monkeypatch.setattr(storage.os, "fstat", modified)
+    monkeypatch.setattr(image_files.os, "fstat", modified)
     with pytest.raises(FileSafetyError):
-        read_reference(tmp_path, image, "image/png", budget)
+        read_reference(image, "image/png", budget)
 
 
 def test_unreadable_input_does_not_expose_path(
@@ -105,9 +106,9 @@ def test_unreadable_input_does_not_expose_path(
     def denied(*_args: object, **_kwargs: object) -> int:
         raise PermissionError("sensitive-name.png")
 
-    monkeypatch.setattr(storage.os, "open", denied)
+    monkeypatch.setattr(image_files.os, "open", denied)
     with pytest.raises(FileSafetyError) as caught:
-        read_reference(tmp_path, image, "image/png", budget)
+        read_reference(image, "image/png", budget)
     assert "sensitive-name.png" not in str(caught.value)
 
 
@@ -120,9 +121,9 @@ def test_memory_exhaustion_is_reported_as_safe_failure(
     def exhausted(*_args: object, **_kwargs: object) -> None:
         raise MemoryError("private diagnostic")
 
-    monkeypatch.setattr(storage.Image, "open", exhausted)
+    monkeypatch.setattr(image_files.Image, "open", exhausted)
     with pytest.raises(FileSafetyError) as caught:
-        read_reference(tmp_path, image, "image/png", budget)
+        read_reference(image, "image/png", budget)
     assert "private diagnostic" not in str(caught.value)
 
 
@@ -137,9 +138,9 @@ def test_reparse_point_rejected(tmp_path: Path, budget: ResourceBudget) -> None:
     except OSError:
         pytest.skip("Current Windows account cannot create symbolic links")
     with pytest.raises(FileSafetyError):
-        read_reference(root, link, "image/png", budget)
+        read_reference(link, "image/png", budget)
 
     root_link = tmp_path / "root-link"
     root_link.symlink_to(root, target_is_directory=True)
     with pytest.raises(FileSafetyError):
-        read_reference(root_link, root_link / "link.png", "image/png", budget)
+        read_reference(root_link / "link.png", "image/png", budget)

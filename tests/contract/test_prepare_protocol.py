@@ -1,3 +1,5 @@
+"""Discover the standalone tools and exercise their free, local-only path."""
+
 import asyncio
 import sys
 from pathlib import Path
@@ -6,202 +8,95 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from PIL import Image
 
-from ecommerce_product_image_creator.preparation import read_prepared
-from ecommerce_product_image_creator.storage import Store
 
-
-def test_discovered_reference_example_and_actionable_errors(tmp_path: Path):
-    root = tmp_path / "inputs"
-    state = tmp_path / "state"
-    state.mkdir()
-    for name in ("products/front.png", "design/label.jpg"):
-        path = root / name
-        path.parent.mkdir(parents=True)
-        Image.new("RGB", (4, 4), "blue").save(path)
+def test_standalone_contract(tmp_path: Path):
+    one = tmp_path / "商品.jpg"
+    folder = tmp_path / "设计"
+    folder.mkdir()
+    two = folder / "label.png"
+    Image.new("RGB", (8, 8), "red").save(one)
+    Image.new("RGB", (8, 8), "blue").save(two)
+    bad = tmp_path / "broken.png"
+    bad.write_bytes(b"not png")
 
     async def run():
         params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "ecommerce_product_image_creator.server"],
             env={
-                "PRODUCT_IMAGE_INPUT_ROOT": str(root),
-                "PRODUCT_IMAGE_STATE_DIR": str(state),
-                "PRODUCT_IMAGE_MAX_INPUT_BYTES": "100000",
-                "PRODUCT_IMAGE_MAX_PIXELS": "10000",
-                "PRODUCT_IMAGE_MAX_DECODED_BYTES": "100000",
+                "PRODUCT_IMAGE_INPUT_ROOT": "NONEXISTENT",
+                "PRODUCT_IMAGE_STATE_DIR": str(tmp_path / "missing"),
             },
         )
         async with stdio_client(params) as (r, w), ClientSession(r, w) as client:
             await client.initialize()
-            tools = {
-                t.name: t.input_schema["properties"]
-                for t in (await client.list_tools()).tools
+            schemas = {
+                t.name: t.input_schema for t in (await client.list_tools()).tools
             }
-            name = "prepare_product_image"
-            schema = tools[name]
-            assert any(
-                x.get("enum") == ["form", "mock"] for x in schema["stage"]["anyOf"]
-            )
-            item = next(
-                x["items"] for x in schema["references"]["anyOf"] if "items" in x
-            )
-            assert set(item["required"]) == {"ref_id", "category", "path", "mime"}
-            assert item["properties"]["category"]["enum"] == ["form", "artwork"]
-            assert (
-                tools["confirm_mock_inputs"]["references"]["items"]["required"]
-                == item["required"]
-            )
-            photos, refs = schema["references"]["examples"]
-            assert photos == refs[:1]
-            request = {
-                "stage": "form",
-                "prompt": "F L R B T Q",
-                "instructions": "create",
-                "references": refs,
+            assert set(schemas) == {
+                "generate_form",
+                "generate_mock",
+                "get_product_image_task",
             }
-            for changes, expected in [
-                (
-                    {
-                        "references": [{"path": "products/front.png"}],
-                        "task_id": "laoguanjia-01",
-                    },
-                    "references[0]: missing or invalid ref_id, category, mime",
-                ),
-                ({"references": [{}]}, "ref_id, category, path, mime"),
-                ({"references": refs[1:]}, "1-6 form"),
-                (
-                    {"references": [refs[0], dict(refs[1], ref_id="front")]},
-                    "duplicate ref_id",
-                ),
-                (
-                    {"references": [refs[0], dict(refs[1], mime="image/png")]},
-                    "references[1].path/mime",
-                ),
-                (
-                    {"references": [dict(refs[0], path="private-marker.png"), refs[1]]},
-                    "PRODUCT_IMAGE_INPUT_ROOT",
-                ),
-                (
-                    {
-                        "references": [
-                            dict(refs[0], path="../private-marker.png"),
-                            refs[1],
-                        ]
-                    },
-                    "traversal",
-                ),
-                (
-                    {
-                        "references": [
-                            dict(refs[0], path="https://private-marker.invalid/x"),
-                            refs[1],
-                        ]
-                    },
-                    "no URLs",
-                ),
-                ({"stage": "private-marker"}, "form or mock"),
-                ({"task_id": "private-marker"}, "Omit task_id"),
-            ]:
-                error = await client.call_tool(name, {**request, **changes})
-                assert error.is_error and expected in error.model_dump_json(), error
-                assert "private-marker" not in error.model_dump_json()
-            missing = await client.call_tool(
-                "get_product_image_task", {"task_id": "missing"}
-            )
-            assert missing.is_error and "Task not found" in missing.model_dump_json()
-            result = await client.call_tool(name, {**request, "references": photos})
-            assert not result.is_error and result.structured_content
-            output = result.structured_content
-            assert output["packaging_versions"]["status"] == "not_provided"
-            assert output["stage_references"] == ["front"]
-            saved = read_prepared(Store(state / "tasks.sqlite"), output["task_id"], 1)
-            assert (
-                saved["reference_bytes"][0]
-                == (root / "products/front.png").read_bytes()
-            )
-            view = await client.call_tool(
-                "get_product_image_task", {"task_id": output["task_id"]}
-            )
-            assert view.structured_content and view.structured_content["attempts"] == []
-
-    asyncio.run(run())
-
-
-def test_prepare_tool_is_discoverable_and_never_authorizes(tmp_path: Path):
-    root = tmp_path / "input"
-    root.mkdir()
-    state = tmp_path / "state"
-    state.mkdir()
-    refs = []
-    for category in ("artwork", "form"):
-        path = root / (category + ".png")
-        Image.new("RGB", (4, 4), "red").save(path)
-        refs.append(
-            {
-                "ref_id": category,
-                "category": category,
-                "path": str(path),
-                "mime": "image/png",
-            }
-        )
-
-    async def run():
-        params = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "ecommerce_product_image_creator.server"],
-            env={
-                "PRODUCT_IMAGE_INPUT_ROOT": str(root),
-                "PRODUCT_IMAGE_STATE_DIR": str(state),
-                "PRODUCT_IMAGE_MAX_INPUT_BYTES": "100000",
-                "PRODUCT_IMAGE_MAX_PIXELS": "10000",
-                "PRODUCT_IMAGE_MAX_DECODED_BYTES": "100000",
-            },
-        )
-        async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
-            await session.initialize()
-            tools = await session.list_tools()
-            assert "prepare_product_image" in {tool.name for tool in tools.tools}
-            result = await session.call_tool(
-                "prepare_product_image",
-                {
-                    "references": refs,
-                    "instructions": "create",
-                    "prompt": "F L R B T Q",
-                    "stage": "form",
-                    "structure_conflicts": ["conflicting seal"],
-                },
-            )
-            assert result.is_error is False
-            assert result.structured_content is not None
-            assert result.structured_content["authorization"] == "unverified"
-            output = result.structured_content
-            assert output["stage"] == "form"
-            assert output["stage_references"] == ["form"]
-            assert output["output"] == "six-view-composite"
-            assert "F/L/R/B/T/Q" in output["form_output_contract"][0]
-            assert "top left" in output["form_output_contract"][1]
-            assert "orthographic" in output["form_output_contract"][2]
-            assert output["references_summary"]["selected"]["form"]["ids"] == ["form"]
-            assert output["references_summary"]["not_selected"]["artwork"]["ids"] == [
-                "artwork"
+            for spec in schemas.values():
+                assert all(prop["description"] for prop in spec["properties"].values())
+            assert schemas["generate_form"]["required"] == ["photos", "prompt"]
+            assert schemas["generate_form"]["properties"]["photos"]["maxItems"] == 6
+            assert schemas["generate_mock"]["required"] == [
+                "form_image",
+                "artwork",
+                "prompt",
             ]
-            assert output["structure_conflicts"]["status"] == "pending_clarification"
-            assert output["structure_conflicts"]["confirmation"] == "unverified"
-            saved = read_prepared(
-                Store(state / "tasks.sqlite"), output["task_id"], output["revision"]
+            assert schemas["generate_mock"]["properties"]["artwork"]["maxItems"] == 2
+            assert (
+                schemas["generate_mock"]["properties"]["preview_only"]["default"]
+                is True
             )
-            assert saved["digest_version"] == 2
-            assert saved["prompt"] == "F L R B T Q"
-            assert saved["reference_bytes"][1] == Path(refs[1]["path"]).read_bytes()
-            denied = await session.call_tool(
-                "prepare_product_image",
-                {
-                    "references": refs,
-                    "instructions": "create",
-                    "prompt": "F L R B T Q",
-                    "stage": "mock",
-                },
-            )
-            assert denied.is_error is True
+            form = {"photos": [str(one), str(two)], "prompt": "保留原形"}
+            mock = {"form_image": str(one), "artwork": [str(two)], "prompt": "换标签"}
+            for tool, args in [("generate_form", form), ("generate_mock", mock)]:
+                result = await client.call_tool(tool, args)
+                assert not result.is_error and result.structured_content
+                info = result.structured_content
+                assert info["sent_this_call"] is False and info["image_count"] == 2
+                assert (
+                    args["prompt"] in info["final_prompt"]
+                    and "six-view" in info["final_prompt"]
+                )
+                disabled = await client.call_tool(tool, {**args, "preview_only": False})
+                assert disabled.is_error and disabled.structured_content
+                assert disabled.structured_content["code"] == "GENERATION_DISABLED"
+            for photos in [
+                [],
+                [str(one)] * 7,
+                ["private-marker.png"],
+                ["https://private-marker.invalid/image.png"],
+                [r"\\private-marker\test\image.jpg"],
+                [str(bad)],
+            ]:
+                invalid = await client.call_tool(
+                    "generate_form", {**form, "photos": photos}
+                )
+                assert (
+                    invalid.is_error
+                    and "private-marker" not in invalid.model_dump_json()
+                )
+            for change in [
+                {"artwork": []},
+                {"artwork": [str(two)] * 3},
+                {"preview_only": "false"},
+                {"model": "invalid"},
+                {"prompt": " "},
+            ]:
+                assert (
+                    await client.call_tool("generate_mock", {**mock, **change})
+                ).is_error
+            assert (
+                await client.call_tool(
+                    "get_product_image_task", {"upstream_task_id": "abc"}
+                )
+            ).is_error
+            assert not (tmp_path / "missing").exists()
+            assert not list(tmp_path.rglob("*.sqlite"))
 
     asyncio.run(run())
