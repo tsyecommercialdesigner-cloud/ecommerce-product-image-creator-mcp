@@ -1,5 +1,7 @@
 # Implementation Plan: 多参考资料电商产品图生成
 
+> 2026-12-15 · 当前开发版复用锁定的 Python MCP SDK、图片解码、网关适配及 HTTPS 下载。stdio 只暴露两个生成工具和一个回执查询工具。文件按次读取。图片校验由 `image_files.py` 处理，网关请求和受控下载共用同一套接口。移除 SQLite、审核、授权账本和恢复调度模块。业务连续性由 Agent 保存的上游 ID 和原图提供。用 SDK 子进程、模拟网关与本地 TLS 验证。下文为旧版方案。
+
 **Branch**: `dev` | **Date**: 2026-10-31 | **Spec**: [spec.md](spec.md)
 
 **Input**: 已批准规格。下文保留最初设计时的状态描述；截至 2026-11-12，部分能力已完成无收费离线实现和验收，具体范围及生产缺口见 [离线开发基线](evidence/mvp-offline-baseline-20261112.md)。

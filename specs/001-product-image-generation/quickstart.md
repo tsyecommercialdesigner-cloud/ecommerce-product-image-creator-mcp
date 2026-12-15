@@ -1,5 +1,7 @@
 # 验证指南与历史计划
 
+> 2026-12-15 · 当前开发版请用[成员手册](../../MANUAL.md)的免费预检。使用 `generate_form` 或 `generate_mock`，默认不发送。真实提交后保存 `upstream_task_id`，通过 `get_product_image_task` 取图。下方为旧版流程。
+
 ## 当前状态（2026-11-13）
 
 项目已有本地 stdio Server 和锁定依赖。负责人已验收 Sunburst、Flare 各自的 Form 与 Mock 真实结果，覆盖 Form 一张及 Mock 两张输入；更大输入组合尚未实测。当前成员安装与操作步骤见 [README](../../README.md) 和 [MANUAL](../../MANUAL.md)。当前工作区尚未形成包含这些实现的已发布版本；旧提交的 CI 和历史全量测试不代表当前代码已通过 CI。

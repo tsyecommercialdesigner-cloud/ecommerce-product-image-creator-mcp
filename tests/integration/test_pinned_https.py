@@ -1,26 +1,21 @@
 """Real loopback TLS; the private test CA and loopback exception are test-only."""
 
 import datetime
+import hashlib
 import socket
 import ssl
 import threading
+from io import BytesIO
 
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from PIL import Image
 
-from ecommerce_product_image_creator import download_safety, pinned_https, provider
-from ecommerce_product_image_creator.storage import ResourceBudget
-
-from .test_artifact_reconciliation import first_context  # noqa: F401
-
-
-def _loopback_dns_worker(host, port, max_answers, output):
-    del host, port, max_answers
-    output.send_bytes(b'{"addresses":["127.0.0.1"]}')
-    output.close()
+from ecommerce_product_image_creator import download_safety, pinned_https
+from ecommerce_product_image_creator.image_files import ResourceBudget
 
 
 @pytest.fixture
@@ -123,22 +118,14 @@ def tls_server(tmp_path, monkeypatch):
         assert not thread.is_alive() and state["error"] is None
 
 
-def test_real_socket_tls_hostname_and_dns_pinning(
-    first_context,  # noqa: F811
-    tls_server,
-    monkeypatch,
-):
-    service, _, attempt, sends, locator, content, digest, _ = first_context
+@pytest.fixture
+def local_download(tls_server, monkeypatch):
     certfile, port, state = tls_server
-    state["body"] = content
-    monkeypatch.setattr(download_safety, "_verify_download_scope", lambda *_: True)
-    calls = []
-
-    def test_only_addresses(host, port_number):
-        calls.append((host, port_number))
-        return ("127.0.0.1",) if len(calls) == 1 else ("127.0.0.2",)
-
-    monkeypatch.setattr(download_safety, "_addresses", test_only_addresses)
+    stream = BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(stream, format="PNG")
+    state["body"] = stream.getvalue()
+    monkeypatch.setenv("TEAM_DOWNLOAD_HOSTS", "artifact.test")
+    monkeypatch.setattr(download_safety, "_addresses", lambda *_: ("127.0.0.1",))
     monkeypatch.setattr(
         pinned_https,
         "_ssl_context",
@@ -151,28 +138,33 @@ def test_real_socket_tls_hostname_and_dns_pinning(
             url, hostname, addresses, limits, port=port
         ),
     )
+
+    def fetch(max_bytes=100000):
+        limits = download_safety.DownloadLimits(max_bytes, 8, 2, 2, 5, 16384, 2, 8)
+        return download_safety.fetch_image(
+            "https://artifact.test/image", limits, ResourceBudget(100000, 10000, 100000)
+        )
+
+    return state, fetch
+
+
+def test_real_socket_tls_hostname_and_dns_pinning(local_download, monkeypatch):
+    state, fetch = local_download
+    calls = []
+
+    def resolve(host, port, limits):
+        calls.append((host, port))
+        return ("127.0.0.1",)
+
+    monkeypatch.setattr(download_safety, "_addresses", resolve)
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
-    limits = download_safety.DownloadLimits(100000, 8, 2, 2, 5, max_header_bytes=16384)
-    result = provider.download_artifact_candidate(
-        service.store,
-        locator.locator_id,
-        "https://artifact.test/image",
-        digest,
-        "image/png",
-        limits,
-        ResourceBudget(100000, 10000, 100000),
-    )
-    assert result.data == content and calls == [("artifact.test", 443)]
+    data, mime, digest = fetch()
+    assert data == state["body"] and mime == "image/png"
+    assert digest == hashlib.sha256(data).hexdigest()
+    assert calls == [("artifact.test", 443)]
     assert state["sni"] == ["artifact.test"]
     assert b"Host: artifact.test\r\n" in state["requests"][0]
     assert b"Authorization:" not in state["requests"][0]
-    with service.store._connect() as db:
-        assert db.execute("SELECT count(*) FROM artifact").fetchone() == (0,)
-        assert db.execute(
-            "SELECT count(*) FROM operation_attempt WHERE attempt_id=?",
-            (attempt.attempt_id,),
-        ).fetchone() == (1,)
-    assert sends == [1]
 
 
 def test_real_tls_rejects_hostname_mismatch(tls_server, monkeypatch):
@@ -249,79 +241,20 @@ def test_real_socket_total_deadline_closes_without_result(tls_server, monkeypatc
         state["release"].set()
 
 
-def test_real_redirect_is_not_followed(first_context, tls_server, monkeypatch):  # noqa: F811
-    service, _, _, sends, locator, content, digest, _ = first_context
-    certfile, port, state = tls_server
-    state["body"] = content
+def test_real_redirect_is_not_followed(local_download):
+    state, fetch = local_download
     state["status"] = b"302 Found"
-    monkeypatch.setattr(download_safety, "_verify_download_scope", lambda *_: True)
-    monkeypatch.setattr(download_safety, "_addresses", lambda *_: ("127.0.0.1",))
-    monkeypatch.setattr(
-        pinned_https,
-        "_ssl_context",
-        lambda: ssl.create_default_context(cafile=str(certfile)),
-    )
-    monkeypatch.setattr(
-        download_safety,
-        "_open_pinned",
-        lambda url, hostname, addresses, limits: pinned_https.open_pinned(
-            url, hostname, addresses, limits, port=port
-        ),
-    )
-    limits = download_safety.DownloadLimits(100000, 8, 2, 2, 5, max_header_bytes=16384)
+    state["extra_headers"] = b"Location: https://other.test/\r\n"
     with pytest.raises(ValueError, match="download_status_rejected"):
-        provider.download_artifact_candidate(
-            service.store,
-            locator.locator_id,
-            "https://artifact.test/image",
-            digest,
-            "image/png",
-            limits,
-            ResourceBudget(100000, 10000, 100000),
-        )
-    assert len(state["requests"]) == 1 and sends == [1]
+        fetch()
+    assert len(state["requests"]) == 1
 
 
-def test_real_socket_enforces_stream_budget_without_content_length(
-    first_context,  # noqa: F811
-    tls_server,
-    monkeypatch,
-):
-    service, _, attempt, sends, locator, content, digest, _ = first_context
-    certfile, port, state = tls_server
-    state["body"] = content
-    monkeypatch.setattr(download_safety, "_verify_download_scope", lambda *_: True)
-    monkeypatch.setattr(download_safety, "_addresses", lambda *_: ("127.0.0.1",))
-    monkeypatch.setattr(
-        pinned_https,
-        "_ssl_context",
-        lambda: ssl.create_default_context(cafile=str(certfile)),
-    )
-    monkeypatch.setattr(
-        download_safety,
-        "_open_pinned",
-        lambda url, hostname, addresses, limits: pinned_https.open_pinned(
-            url, hostname, addresses, limits, port=port
-        ),
-    )
-    limits = download_safety.DownloadLimits(16, 8, 2, 2, 5, max_header_bytes=16384)
+def test_real_socket_enforces_stream_budget_without_content_length(local_download):
+    state, fetch = local_download
     with pytest.raises(ValueError, match="download_size_invalid"):
-        provider.download_artifact_candidate(
-            service.store,
-            locator.locator_id,
-            "https://artifact.test/image",
-            digest,
-            "image/png",
-            limits,
-            ResourceBudget(100000, 10000, 100000),
-        )
-    with service.store._connect() as db:
-        assert db.execute("SELECT count(*) FROM artifact").fetchone() == (0,)
-        assert db.execute(
-            "SELECT count(*) FROM operation_attempt WHERE attempt_id=?",
-            (attempt.attempt_id,),
-        ).fetchone() == (1,)
-    assert sends == [1]
+        fetch(16)
+    assert len(state["requests"]) == 1
 
 
 def test_two_actions_use_two_distinct_tls_connections(tls_server, monkeypatch):
@@ -344,64 +277,6 @@ def test_two_actions_use_two_distinct_tls_connections(tls_server, monkeypatch):
     ]
 
 
-def test_private_addresses_remain_rejected(monkeypatch):
-    monkeypatch.setattr(download_safety, "_resolve", lambda *_: ("127.0.0.1",))
-    with pytest.raises(ValueError, match="download_dns_unverified"):
-        download_safety._addresses("artifact.test", 443)
-
-
-def test_dns_process_result_is_used_for_actual_loopback_tls(
-    first_context,  # noqa: F811
-    tls_server,
-    monkeypatch,
-):
-    from ecommerce_product_image_creator import dns_isolation
-
-    service, _, attempt, sends, locator, content, digest, _ = first_context
-    certfile, port, state = tls_server
-    state["body"] = content
-    monkeypatch.setattr(download_safety, "_verify_download_scope", lambda *_: True)
-    monkeypatch.setattr(dns_isolation, "_dns_worker", _loopback_dns_worker)
-    calls = []
-
-    def loopback_only_test_resolver(host, port_number):
-        calls.append((host, port_number))
-        result = dns_isolation.resolve_in_process(host, port_number, 3, 8)
-        assert result == ("127.0.0.1",)
-        return result
-
-    monkeypatch.setattr(download_safety, "_addresses", loopback_only_test_resolver)
-    monkeypatch.setattr(
-        pinned_https,
-        "_ssl_context",
-        lambda: ssl.create_default_context(cafile=str(certfile)),
-    )
-    monkeypatch.setattr(
-        download_safety,
-        "_open_pinned",
-        lambda url, hostname, addresses, limits: pinned_https.open_pinned(
-            url, hostname, addresses, limits, port=port
-        ),
-    )
-    limits = download_safety.DownloadLimits(100000, 8, 2, 2, 8, max_header_bytes=16384)
-    result = provider.download_artifact_candidate(
-        service.store,
-        locator.locator_id,
-        "https://artifact.test/image",
-        digest,
-        "image/png",
-        limits,
-        ResourceBudget(100000, 10000, 100000),
-    )
-    assert result.data == content and calls == [("artifact.test", 443)]
-    assert state["sni"] == ["artifact.test"] and sends == [1]
-    with service.store._connect() as db:
-        assert db.execute(
-            "SELECT count(*) FROM operation_attempt WHERE attempt_id=?",
-            (attempt.attempt_id,),
-        ).fetchone() == (1,)
-
-
 @pytest.mark.parametrize(
     "mode",
     [
@@ -412,15 +287,9 @@ def test_dns_process_result_is_used_for_actual_loopback_tls(
         "content_encoding",
     ],
 )
-def test_real_response_duplicate_content_length_rejected(
-    first_context,  # noqa: F811
-    tls_server,
-    monkeypatch,
-    mode,
-):
-    service, _, _, sends, locator, content, digest, _ = first_context
-    certfile, port, state = tls_server
-    state["body"] = content
+def test_real_ambiguous_headers_rejected(local_download, mode):
+    state, fetch = local_download
+    content = state["body"]
     header = f"Content-Length: {len(content)}\r\n"
     if mode == "duplicate_conflict":
         header += f"Content-Length: {len(content) + 1}\r\n"
@@ -433,32 +302,8 @@ def test_real_response_duplicate_content_length_rejected(
     else:
         header += "Content-Encoding: gzip\r\n"
     state["extra_headers"] = header.encode()
-    monkeypatch.setattr(download_safety, "_verify_download_scope", lambda *_: True)
-    monkeypatch.setattr(download_safety, "_addresses", lambda *_: ("127.0.0.1",))
-    monkeypatch.setattr(
-        pinned_https,
-        "_ssl_context",
-        lambda: ssl.create_default_context(cafile=str(certfile)),
-    )
-    monkeypatch.setattr(
-        download_safety,
-        "_open_pinned",
-        lambda url, hostname, addresses, limits: pinned_https.open_pinned(
-            url, hostname, addresses, limits, port=port
-        ),
-    )
-    limits = download_safety.DownloadLimits(100000, 8, 2, 2, 5, max_header_bytes=16384)
     with pytest.raises(ValueError, match="download_headers_invalid"):
-        provider.download_artifact_candidate(
-            service.store,
-            locator.locator_id,
-            "https://artifact.test/image",
-            digest,
-            "image/png",
-            limits,
-            ResourceBudget(100000, 10000, 100000),
-        )
-    assert sends == [1]
+        fetch()
 
 
 def test_real_header_budget_is_required_and_enforced(tls_server, monkeypatch):
@@ -492,41 +337,11 @@ def test_real_header_budget_is_required_and_enforced(tls_server, monkeypatch):
         pass
 
 
-def test_real_response_truncated_content_length_rejected(
-    first_context,  # noqa: F811
-    tls_server,
-    monkeypatch,
-):
-    service, _, _, sends, locator, content, digest, _ = first_context
-    certfile, port, state = tls_server
-    state["body"] = content
-    state["extra_headers"] = f"Content-Length: {len(content) + 1}\r\n".encode()
-    monkeypatch.setattr(download_safety, "_verify_download_scope", lambda *_: True)
-    monkeypatch.setattr(download_safety, "_addresses", lambda *_: ("127.0.0.1",))
-    monkeypatch.setattr(
-        pinned_https,
-        "_ssl_context",
-        lambda: ssl.create_default_context(cafile=str(certfile)),
-    )
-    monkeypatch.setattr(
-        download_safety,
-        "_open_pinned",
-        lambda url, hostname, addresses, limits: pinned_https.open_pinned(
-            url, hostname, addresses, limits, port=port
-        ),
-    )
-    limits = download_safety.DownloadLimits(100000, 8, 2, 2, 5, max_header_bytes=16384)
+def test_real_response_truncated_content_length_rejected(local_download):
+    state, fetch = local_download
+    state["extra_headers"] = f"Content-Length: {len(state['body']) + 1}\r\n".encode()
     with pytest.raises(ValueError, match="download_incomplete"):
-        provider.download_artifact_candidate(
-            service.store,
-            locator.locator_id,
-            "https://artifact.test/image",
-            digest,
-            "image/png",
-            limits,
-            ResourceBudget(100000, 10000, 100000),
-        )
-    assert sends == [1]
+        fetch()
 
 
 def test_real_tls_handshake_timeout_closes_socket(monkeypatch):

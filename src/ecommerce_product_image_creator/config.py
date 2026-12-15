@@ -17,10 +17,17 @@ class ConfigError(ValueError):
     """Configuration is absent, invalid, or unreadable; details exclude values."""
 
 
-def team_mode_enabled() -> bool:
-    """Team is default; explicitly disabling it selects the strict policy."""
+def remote_mode_allowed() -> bool:
+    """Reject retired opt-out settings so an upgrade cannot silently enable paid actions."""
     value = os.environ.get("TEAM_MODE")
     return value is None or value.lower() == "true"
+
+
+def generation_enabled() -> bool:
+    return (
+        remote_mode_allowed()
+        and os.getenv("ENABLE_REAL_GENERATION", "").lower() == "true"
+    )
 
 
 @dataclass(frozen=True)
