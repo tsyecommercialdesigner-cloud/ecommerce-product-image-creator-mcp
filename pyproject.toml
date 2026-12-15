@@ -1,6 +1,6 @@
 [project]
 name = "ecommerce-product-image-creator-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local MCP server for product image creation"
 requires-python = ">=3.12,<3.13"
 dependencies = [
