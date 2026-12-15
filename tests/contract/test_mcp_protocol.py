@@ -2,6 +2,7 @@ import asyncio
 import json
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,9 @@ def test_stdio_sdk_initialization_discovery_and_errors(tmp_path: Path) -> None:
             ):
                 info = await session.initialize()
                 assert info.protocol_version
+                assert info.server_info.version == version(
+                    "ecommerce-product-image-creator-mcp"
+                )
                 tools = await session.list_tools()
                 assert {tool.name for tool in tools.tools} == {
                     "phase2a_probe",

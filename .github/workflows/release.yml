@@ -67,19 +67,28 @@ jobs:
           import os
           import sys
           import tomllib
+          from importlib.metadata import version
           from mcp.client.session import ClientSession
           from mcp.client.stdio import StdioServerParameters, stdio_client
 
-          assert sys.version_info[:3] == (3, 12, 14), sys.version
+          if sys.version_info[:3] != (3, 12, 14):
+              raise SystemExit(f'Unexpected Python version: {sys.version}')
           with open('pyproject.toml', 'rb') as f:
-              assert 'v' + tomllib.load(f)['project']['version'] == os.environ['RELEASE_TAG']
+              project = tomllib.load(f)['project']
+          expected = project['version']
+          if 'v' + expected != os.environ['RELEASE_TAG'] or version(project['name']) != expected:
+              raise SystemExit('Release tag, project and installed versions must match')
 
           async def main():
               params = StdioServerParameters(command=sys.executable, args=['-m', 'ecommerce_product_image_creator.server'])
               async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-                  await session.initialize()
+                  info = await session.initialize()
+                  if info.server_info.version != expected:
+                      raise SystemExit(f'Unexpected MCP server version: {info.server_info.version!r}')
                   names = {tool.name for tool in (await session.list_tools()).tools}
-                  assert {'generate_form', 'generate_mock', 'get_product_image_task'} == names, names
+                  if names != {'generate_form', 'generate_mock', 'get_product_image_task'}:
+                      raise SystemExit(f'Unexpected MCP tools: {sorted(names)}')
+                  print(f'Verified MCP server {expected}: {sorted(names)}')
 
           asyncio.run(main())
           '@ | uv run --no-sync python -
